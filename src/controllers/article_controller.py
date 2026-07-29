@@ -1,0 +1,92 @@
+# src/controllers/article_controller.py
+from typing import List, Tuple
+from src.services.manager_services import ServiceManager
+from src.entities import Articles
+from src.drivers.redis_driver import RedisDriver
+from src.robot.extractor import Extractor
+
+class ArticleController:
+    """
+    Controller responsible for handling article-related requests from the UI or workers.
+    """
+
+    def __init__(self, service_manager: ServiceManager, redis_driver: RedisDriver):
+        self.services = service_manager
+        self.redis = redis_driver
+
+    def fetch_all_articles(self) -> List[Articles]:
+        """
+        Retrieves all articles to populate the table views.
+        """
+        return self.services.articles.get_all_articles()
+
+    def process_new_article(self, author_name: str, author_id: str, url: str, content: str) -> Tuple[bool, str]:
+        """
+        Processes a newly crawled article, checking against the blacklist before saving.
+        
+        Returns:
+            Tuple[bool, str]: A success flag and a status message for the UI.
+        """
+        if not url.strip():
+            return False, "Article URL cannot be empty."
+
+        if self.services.blacklists.is_author_blacklisted(author_id):
+            return False, f"Author ID {author_id} is blacklisted. Article ignored."
+
+        # Extract phone numbers from content if present
+        extractor = Extractor({"positive": [], "negative": []})
+        phones = extractor.extract_phones(content)
+        phone_number = phones[0] if phones else ""
+
+        success = self.services.articles.create_article(
+            status=0,
+            author_name=author_name,
+            author_id=author_id,
+            phone_number=phone_number,
+            article_url=url,
+            article_content=content
+        )
+        
+        if success:
+            return True, "Article saved successfully."
+        return False, "Database error: Failed to save article or URL already exists."
+
+    def delete_article(self, article_id: str) -> Tuple[bool, str]:
+        """
+        Deletes an article requested by the UI.
+        """
+        if self.services.articles.delete_article(article_id):
+            return True, "Article deleted successfully."
+        return False, "Failed to delete article."
+    
+    def fetch_articles_paginated(self, limit: int, offset: int) -> List[Articles]:
+        """
+        Retrieves a specific page of articles to populate the table views.
+        """
+        return self.services.articles.get_paginated_articles(limit, offset)
+    
+    def update_status(self, article_id: str, status: int) -> bool:
+        return self.services.articles.update_status(article_id, status)
+    
+    def get_total_articles_count(self) -> int:
+        return self.services.articles.count_articles()
+    
+    def delete_articles_by_authors_and_phones(self, author_ids: list, phone_numbers: list) -> int:
+        if not author_ids and not phone_numbers:
+            return 0
+            
+        all_articles = self.fetch_all_articles()
+        deleted_count = 0
+        
+        for article in all_articles:
+            a_id = str(getattr(article, "author_id", "")).strip()
+            p_num = str(getattr(article, "phone_number", "")).strip()
+            status = int(getattr(article, "status", 0))
+            if status == 1:
+                continue
+                
+            if (a_id and a_id in author_ids) or (p_num and p_num in phone_numbers):
+                if self.delete_article(article.id)[0]:
+                    deleted_count += 1
+                    
+        return deleted_count

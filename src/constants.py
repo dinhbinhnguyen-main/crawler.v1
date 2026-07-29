@@ -1,0 +1,1 @@
+DB_PATH = "/Volumes/KINGSTON/Ext_dev/crawler.v1/bin/database/database.db"
