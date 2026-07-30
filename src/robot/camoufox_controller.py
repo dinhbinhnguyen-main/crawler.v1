@@ -323,7 +323,6 @@ class CamoufoxWorker(QThread):
                     a_elements = author_info_locator.locator('a')
                     if a_elements.count() > 0:
                         author_url = a_elements.first.get_attribute('href') or ""
-                        print("author_url:", author_url)
                         if "?" in author_url:
                             author_url = author_url.split("?")[0]
                         author_id = self.extractor.extract_uid(author_url)
