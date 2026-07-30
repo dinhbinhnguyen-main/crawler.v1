@@ -78,7 +78,8 @@ class CamoufoxWorker(QThread):
 
     def run(self):
         try:
-            show_window = self.config.get('runtime', {}).get('show_window', False)
+            just_open = self.config.get('just_open_browser', False)
+            show_window = True if just_open else self.config.get('runtime', {}).get('show_window', False)
 
             with Camoufox(
                 headless=not show_window,  
@@ -90,10 +91,16 @@ class CamoufoxWorker(QThread):
                 else:
                     page = context.new_page()
                 
-                # self._safe_goto(page, "https://facebook.com/")
-                # page.wait_for_event(event="close", timeout=0)
-                # return
-                # https://www.facebook.com/share/1E84H64uRZ/?mibextid=wwXIfr
+                if just_open:
+                    self.logger.info(f"[Worker {self.worker_id}] Manual browser session started. Waiting for you to close the browser...")
+                    self._safe_goto(page, "https://www.facebook.com/")
+                    try:
+                        page.wait_for_event(event="close", timeout=0)
+                    except Exception as e:
+                        self.logger.debug(f"[Worker {self.worker_id}] Page close wait exception: {e}")
+                    self.logger.info(f"[Worker {self.worker_id}] Browser closed manually.")
+                    return True
+
                 self.logger.info(f"[Worker {self.worker_id}] Navigating to Facebook...")
                 groups_data = self._get_groups(page=page, inner_group_names=["bất động sản", "nhà", "đất", "thuê", "sang nhượng"])
                             

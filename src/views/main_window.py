@@ -725,6 +725,20 @@ class MainWindow(QMainWindow):
         fixed_font = QFontDatabase.systemFont(QFontDatabase.FixedFont)
         self.ui_config.log_console.setFont(fixed_font)
 
+        # Rearrange buttons to put btn_start and btn_open_browser side-by-side
+        self.ui_config.main_layout.removeWidget(self.ui_config.btn_start)
+        self.button_layout = QHBoxLayout()
+        self.button_layout.addWidget(self.ui_config.btn_start)
+
+        self.btn_open_browser = QPushButton("🌐 OPEN BROWSER ONLY", self.tab_config)
+        self.btn_open_browser.setMinimumSize(0, 50)
+        self.btn_open_browser.setStyleSheet(
+            "QPushButton { background-color: #2980b9; color: white; font-weight: bold; border-radius: 5px; }\n"
+            "QPushButton:disabled { background-color: #7f8c8d; }"
+        )
+        self.button_layout.addWidget(self.btn_open_browser)
+        self.ui_config.main_layout.insertLayout(3, self.button_layout)
+
         self.main_tabs.addTab(self.tab_config, "⚙️ Crawler Config")
 
         self.tab_database = QTabWidget()
@@ -747,6 +761,7 @@ class MainWindow(QMainWindow):
         self.ui_config.btn_add_udd.clicked.connect(self.add_udd)
         self.ui_config.btn_remove_udd.clicked.connect(self.remove_udd)
         self.ui_config.btn_start.clicked.connect(self.handle_start_click)
+        self.btn_open_browser.clicked.connect(self.handle_open_browser_click)
 
         self.controllers.robot_manager.log_signal.connect(self.update_log)
         self.controllers.robot_manager.finished_signal.connect(self.crawler_finished)
@@ -828,6 +843,40 @@ class MainWindow(QMainWindow):
 
         self.ui_config.btn_start.setEnabled(False)
         self.ui_config.btn_start.setText("⏳ SYSTEM RUNNING...")
+        self.btn_open_browser.setEnabled(False)
+
+        self.controllers.robot_manager.start_crawling(config)
+
+    def handle_open_browser_click(self):
+        """
+        Opens the selected user data directories in headless = False browsers
+        and waits for them to be closed without performing any crawling.
+        """
+        udds = [
+            self.ui_config.list_udd.item(i).text()
+            for i in range(self.ui_config.list_udd.count())
+        ]
+        if not udds:
+            QMessageBox.warning(self, "Warning", "Please add at least one profile!")
+            return
+
+        config = {
+            "user_data_dirs": udds,
+            "keywords": {
+                "positive": [],
+                "negative": [],
+            },
+            "runtime": {
+                "groups": 0,
+                "posts": 0,
+                "show_window": True,
+            },
+            "just_open_browser": True,
+        }
+
+        self.ui_config.btn_start.setEnabled(False)
+        self.btn_open_browser.setEnabled(False)
+        self.btn_open_browser.setText("⏳ BROWSERS OPENED...")
 
         self.controllers.robot_manager.start_crawling(config)
 
@@ -849,4 +898,6 @@ class MainWindow(QMainWindow):
         """
         self.ui_config.btn_start.setEnabled(True)
         self.ui_config.btn_start.setText("🚀 START CRAWLING SYSTEM")
+        self.btn_open_browser.setEnabled(True)
+        self.btn_open_browser.setText("🌐 OPEN BROWSER ONLY")
         self.view_articles.refresh_data()

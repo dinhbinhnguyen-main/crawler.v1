@@ -1,6 +1,6 @@
 # src/database/qt_database.py
 
-from PySide6.QtSql import QSqlDatabase
+from PySide6.QtSql import QSqlDatabase, QSqlQuery
 from src.utils.logger import get_logger
 from src.constants import DB_PATH
 
@@ -34,6 +34,14 @@ class QtDatabase:
         if not self._db.isOpen():
             if self._db.open():
                 self.logger.info("Database connection succeeded.")
+                # Set journal mode to WAL for concurrency and resiliency against corruption
+                query = QSqlQuery(self._db)
+                if query.exec("PRAGMA journal_mode=WAL;"):
+                    self.logger.info("Database journal mode set to WAL.")
+                else:
+                    self.logger.warning(
+                        f"Failed to set WAL journal mode: {query.lastError().text()}"
+                    )
                 return True
             else:
                 self.logger.error(
