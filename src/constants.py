@@ -1,1 +1,4 @@
-DB_PATH = "/Volumes/KINGSTON/Ext_dev/crawler.v1/bin/database/database.db"
+import os
+
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DB_PATH = os.path.join(BASE_DIR, "bin", "database", "database.db")
