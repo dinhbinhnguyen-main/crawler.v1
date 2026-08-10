@@ -1,5 +1,10 @@
 # main.py
 import sys
+import os
+
+current_dir = os.path.dirname(os.path.abspath(__file__))
+os.environ["XDG_CACHE_HOME"] = os.path.join(current_dir, "bin")
+
 from PySide6.QtWidgets import QApplication
 
 from src.repositories.manager_repositories import RepositoryManager

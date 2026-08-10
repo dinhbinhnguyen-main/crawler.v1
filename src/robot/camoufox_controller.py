@@ -1,3 +1,4 @@
+import os
 import re
 import time
 import sqlite3
@@ -80,6 +81,17 @@ class CamoufoxWorker(QThread):
         try:
             just_open = self.config.get('just_open_browser', False)
             show_window = True if just_open else self.config.get('runtime', {}).get('show_window', False)
+
+            # Clean up stale lock files from previous runs to prevent Juggler / browser launch crash
+            if self.udd_path and os.path.exists(self.udd_path):
+                for lock_name in [".parentlock", "parent.lock", "lock"]:
+                    lock_file = os.path.join(self.udd_path, lock_name)
+                    if os.path.exists(lock_file):
+                        try:
+                            os.remove(lock_file)
+                            self.logger.info(f"[Worker {self.worker_id}] Cleaned up stale lock file: {lock_name}")
+                        except Exception as delete_err:
+                            self.logger.warning(f"[Worker {self.worker_id}] Could not delete stale lock file {lock_name}: {delete_err}")
 
             with Camoufox(
                 headless=not show_window,  
