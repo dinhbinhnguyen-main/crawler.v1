@@ -71,12 +71,12 @@ class ArticleController:
     def get_total_articles_count(self) -> int:
         return self.services.articles.count_articles()
     
-    def delete_articles_by_authors_and_phones(self, author_ids: list, phone_numbers: list) -> int:
+    def delete_articles_by_authors_and_phones(self, author_ids: list, phone_numbers: list) -> Tuple[int, List[Articles]]:
         if not author_ids and not phone_numbers:
-            return 0
+            return 0, []
             
         all_articles = self.fetch_all_articles()
-        deleted_count = 0
+        deleted_articles = []
         
         for article in all_articles:
             a_id = str(getattr(article, "author_id", "")).strip()
@@ -87,6 +87,18 @@ class ArticleController:
                 
             if (a_id and a_id in author_ids) or (p_num and p_num in phone_numbers):
                 if self.delete_article(article.id)[0]:
-                    deleted_count += 1
+                    deleted_articles.append(article)
                     
-        return deleted_count
+        return len(deleted_articles), deleted_articles
+
+    def restore_deleted_article(self, article_id: str) -> None:
+        """
+        Restores a soft-deleted article.
+        """
+        self.services.articles.restore_deleted_article(article_id)
+
+    def commit_deletions(self) -> None:
+        """
+        Triggers the database layer to execute pending deletions.
+        """
+        self.services.articles.commit_deletions()

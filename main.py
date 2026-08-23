@@ -43,6 +43,12 @@ def main():
                 "Please ensure the Redis service is running, otherwise the crawler will fail to run and match the blacklist."
             )
 
+        def on_app_exit():
+            print("Committing pending deletions to database...")
+            controller_manager.articles.commit_deletions()
+
+        app.aboutToQuit.connect(on_app_exit)
+
         sys.exit(app.exec())
 
     except Exception as e:

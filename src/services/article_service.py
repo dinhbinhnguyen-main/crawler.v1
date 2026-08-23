@@ -61,4 +61,16 @@ class ArticleService:
     
     def count_articles(self) -> int:
         return self.repo.count()
+
+    def restore_deleted_article(self, article_id: str) -> None:
+        """
+        Restores a soft-deleted article back from the pending deletions.
+        """
+        self.repo.restore_deleted_article(article_id)
+
+    def commit_deletions(self) -> None:
+        """
+        Permanently deletes all pending articles from the database.
+        """
+        self.repo.commit_deletions()
     

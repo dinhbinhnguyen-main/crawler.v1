@@ -8,6 +8,10 @@ class ArticleRepository(BaseRepository):
     Repository for managing Articles entity CRUD operations.
     """
 
+    def __init__(self, db_manager):
+        super().__init__(db_manager)
+        self.pending_deletions = set()
+
     def insert(self, article: Articles) -> bool:
         """
         Inserts a new article entity into the database.
@@ -30,6 +34,8 @@ class ArticleRepository(BaseRepository):
         """
         Retrieves an article by its unique ID.
         """
+        if article_id in self.pending_deletions:
+            return None
         query = QSqlQuery(self.db)
         query.prepare("SELECT * FROM articles WHERE id = :id")
         query.bindValue(":id", article_id)
@@ -46,7 +52,9 @@ class ArticleRepository(BaseRepository):
         query = QSqlQuery(self.db)
         if query.exec("SELECT * FROM articles"):
             while query.next():
-                articles.append(self._map_to_entity(query))
+                entity = self._map_to_entity(query)
+                if entity.id not in self.pending_deletions:
+                    articles.append(entity)
         else:
             self.logger.error(f"Failed to retrieve all articles: {query.lastError().text()}")
         return articles
@@ -79,16 +87,36 @@ class ArticleRepository(BaseRepository):
 
     def delete(self, article_id: str) -> bool:
         """
-        Deletes an article by its ID.
+        Marks an article as pending deletion instead of immediate database deletion.
         """
-        query = QSqlQuery(self.db)
-        query.prepare("DELETE FROM articles WHERE id = :id")
-        query.bindValue(":id", article_id)
-
-        if not query.exec():
-            self.logger.error(f"Failed to delete article: {query.lastError().text()}")
-            return False
+        self.pending_deletions.add(article_id)
         return True
+
+    def restore_deleted_article(self, article_id: str) -> None:
+        """
+        Removes an article from the pending deletions list.
+        """
+        self.pending_deletions.discard(article_id)
+
+    def commit_deletions(self) -> None:
+        """
+        Permanently deletes all pending deletions from the database.
+        """
+        if not self.pending_deletions:
+            return
+            
+        query = QSqlQuery(self.db)
+        ids_list = list(self.pending_deletions)
+        chunk_size = 500
+        for i in range(0, len(ids_list), chunk_size):
+            chunk = ids_list[i : i + chunk_size]
+            placeholders = ",".join(f":id{idx}" for idx in range(len(chunk)))
+            query.prepare(f"DELETE FROM articles WHERE id IN ({placeholders})")
+            for idx, entity_id in enumerate(chunk):
+                query.bindValue(f":id{idx}", entity_id)
+            if not query.exec():
+                self.logger.error(f"Failed to commit batch deletion: {query.lastError().text()}")
+        self.pending_deletions.clear()
 
     def _map_to_entity(self, query: QSqlQuery) -> Articles:
         """
@@ -123,8 +151,15 @@ class ArticleRepository(BaseRepository):
         articles = []
         query = QSqlQuery(self.db)
         
-        # query.prepare("SELECT * FROM articles ORDER BY created_at DESC LIMIT :limit OFFSET :offset")
-        query.prepare("SELECT * FROM articles ORDER BY author_name ASC LIMIT :limit OFFSET :offset")
+        if self.pending_deletions:
+            placeholders = ",".join(f":id{idx}" for idx in range(len(self.pending_deletions)))
+            sql = f"SELECT * FROM articles WHERE id NOT IN ({placeholders}) ORDER BY author_name ASC LIMIT :limit OFFSET :offset"
+            query.prepare(sql)
+            for idx, entity_id in enumerate(self.pending_deletions):
+                query.bindValue(f":id{idx}", entity_id)
+        else:
+            query.prepare("SELECT * FROM articles ORDER BY author_name ASC LIMIT :limit OFFSET :offset")
+            
         query.bindValue(":limit", limit)
         query.bindValue(":offset", offset)
 
@@ -152,6 +187,15 @@ class ArticleRepository(BaseRepository):
     
     def count(self) -> int:
         query = QSqlQuery(self.db)
-        if query.exec("SELECT COUNT(id) FROM articles") and query.next():
-            return query.value(0)
+        if self.pending_deletions:
+            placeholders = ",".join(f":id{idx}" for idx in range(len(self.pending_deletions)))
+            sql = f"SELECT COUNT(id) FROM articles WHERE id NOT IN ({placeholders})"
+            query.prepare(sql)
+            for idx, entity_id in enumerate(self.pending_deletions):
+                query.bindValue(f":id{idx}", entity_id)
+            if query.exec() and query.next():
+                return query.value(0)
+        else:
+            if query.exec("SELECT COUNT(id) FROM articles") and query.next():
+                return query.value(0)
         return 0

@@ -150,6 +150,7 @@ class ArticlesTab(BaseDataTab):
         self.page_size = 100
         self.total_records = 0
         self.current_page_records = 0
+        self.undo_stack = []
 
         self.filter_layout.addWidget(QLabel("Filters:"))
         self.add_filter("author_name", "Filter Author Name...")
@@ -202,6 +203,7 @@ class ArticlesTab(BaseDataTab):
         QShortcut(QKeySequence("Del"), self).activated.connect(
             lambda: self.delete_selected_rows(confirm=False)
         )
+        QShortcut(QKeySequence.Undo, self).activated.connect(self.undo_last_deletion)
         QShortcut(QKeySequence("F"), self).activated.connect(self.focus_first_filter)
         QShortcut(QKeySequence("O"), self).activated.connect(self.open_selected_article_url)
         QShortcut(QKeySequence("Return"), self).activated.connect(self.toggle_status_selected_rows)
@@ -411,6 +413,11 @@ class ArticlesTab(BaseDataTab):
             if "id" in self.base_model._headers
             else 0
         )
+        deleted_articles = []
+        for source_index in valid_source_indices:
+            entity = self.base_model._all_data[source_index.row()]
+            deleted_articles.append(entity)
+
         rows_to_remove = []
 
         for source_index in valid_source_indices:
@@ -419,6 +426,12 @@ class ArticlesTab(BaseDataTab):
             )
             self.controllers.articles.delete_article(str(entity_id))
             rows_to_remove.append(source_index.row())
+
+        if deleted_articles:
+            self.undo_stack.append({
+                "type": "delete_rows",
+                "articles": deleted_articles
+            })
 
         self.base_model.remove_rows(rows_to_remove)
 
@@ -502,22 +515,38 @@ class ArticlesTab(BaseDataTab):
             if phone_number and phone_number.lower() != "none":
                 phones_to_block.add(phone_number)
 
+        added_authors = []
+        added_phones = []
         added_to_blacklist = False
+        
         for uid in authors_to_block:
-            if self.controllers.blacklists.add_author(uid)[0]:
+            success, msg = self.controllers.blacklists.add_author(uid)
+            if success:
+                added_authors.append(uid)
                 added_to_blacklist = True
 
         for phone in phones_to_block:
-            if self.controllers.blacklists.add_phone(phone)[0]:
+            success, msg = self.controllers.blacklists.add_phone(phone)
+            if success:
+                added_phones.append(phone)
                 added_to_blacklist = True
 
+        deleted_articles = []
         if authors_to_block or phones_to_block:
-            deleted_count = (
+            deleted_count, deleted_articles = (
                 self.controllers.articles.delete_articles_by_authors_and_phones(
                     list(authors_to_block), list(phones_to_block)
                 )
             )
             print(f"Cleaned up {deleted_count} posts from Database.")
+
+        if deleted_articles or added_authors or added_phones:
+            self.undo_stack.append({
+                "type": "block_and_delete",
+                "articles": deleted_articles,
+                "added_authors": added_authors,
+                "added_phones": added_phones
+            })
 
         self.refresh_data()
 
@@ -532,6 +561,55 @@ class ArticlesTab(BaseDataTab):
 
         if added_to_blacklist:
             self.blacklist_updated.emit()
+
+    def undo_last_deletion(self):
+        """
+        Undoes the most recent deletion event (LIFO).
+        """
+        if not self.undo_stack:
+            return
+
+        event = self.undo_stack.pop()
+        event_type = event.get("type")
+        articles = event.get("articles", [])
+
+        for article in articles:
+            self.controllers.articles.restore_deleted_article(article.id)
+
+        if event_type == "block_and_delete":
+            added_authors = event.get("added_authors", [])
+            added_phones = event.get("added_phones", [])
+
+            for author in added_authors:
+                self.controllers.blacklists.remove_author(author)
+
+            for phone in added_phones:
+                self.controllers.blacklists.remove_phone(phone)
+
+            if added_authors or added_phones:
+                self.blacklist_updated.emit()
+
+        self.refresh_data()
+
+        # Try to select the first restored row to give visual feedback
+        if articles:
+            target_id = articles[0].id
+            id_col = (
+                self.base_model._headers.index("id")
+                if "id" in self.base_model._headers
+                else 0
+            )
+            for row in range(self.base_model.rowCount()):
+                idx = self.base_model.index(row, id_col)
+                if str(self.base_model.data(idx)) == str(target_id):
+                    proxy_idx = self.proxy_model.mapFromSource(
+                        self.base_model.index(row, 0)
+                    )
+                    if proxy_idx.isValid():
+                        self.table_view.selectRow(proxy_idx.row())
+                        self.table_view.setCurrentIndex(proxy_idx)
+                        self.table_view.scrollTo(proxy_idx)
+                    break
 
 
 class BlacklistPhoneTab(BaseDataTab):
