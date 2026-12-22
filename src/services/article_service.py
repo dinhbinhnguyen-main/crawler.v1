@@ -11,7 +11,7 @@ class ArticleService:
     def __init__(self, repo_manager: RepositoryManager):
         self.repo = repo_manager.articles
 
-    def create_article(self, status: int, author_name: str, author_id: str, phone_number: str, article_url: str, article_content: str) -> bool:
+    def create_article(self, status: int, author_name: str, author_id: str, phone_number: str, article_url: str, article_content: str, connected: int = 0) -> bool:
         """
         Creates a new article entity and persists it to the database.
         """
@@ -21,7 +21,8 @@ class ArticleService:
             author_id=author_id,
             phone_number=phone_number,
             article_url=article_url,
-            article_content=article_content
+            article_content=article_content,
+            connected=connected
         )
         article.mark_created()
         return self.repo.insert(article)
@@ -58,6 +59,9 @@ class ArticleService:
     
     def update_status(self, article_id: str, status: int) -> bool:
         return self.repo.update_status(article_id, status)
+    
+    def update_connected_and_status(self, article_id: str, connected: int, status: int) -> bool:
+        return self.repo.update_connected_and_status(article_id, connected, status)
     
     def count_articles(self) -> int:
         return self.repo.count()

@@ -206,6 +206,7 @@ class ArticlesTab(BaseDataTab):
         QShortcut(QKeySequence.Undo, self).activated.connect(self.undo_last_deletion)
         QShortcut(QKeySequence("F"), self).activated.connect(self.focus_first_filter)
         QShortcut(QKeySequence("O"), self).activated.connect(self.open_selected_article_url)
+        QShortcut(QKeySequence("C"), self).activated.connect(self.mark_selected_rows_connected)
         QShortcut(QKeySequence("Return"), self).activated.connect(self.toggle_status_selected_rows)
         QShortcut(QKeySequence("Enter"), self).activated.connect(self.toggle_status_selected_rows)
 
@@ -265,6 +266,47 @@ class ArticlesTab(BaseDataTab):
                 self.table_view.setCurrentIndex(model_index)
                 self.table_view.scrollTo(model_index)
 
+    def mark_selected_rows_connected(self):
+        selected_rows = self.table_view.selectionModel().selectedRows()
+        if not selected_rows:
+            return
+
+        status_col = (
+            self.base_model._headers.index("status")
+            if "status" in self.base_model._headers
+            else -1
+        )
+        connected_col = (
+            self.base_model._headers.index("connected")
+            if "connected" in self.base_model._headers
+            else -1
+        )
+
+        min_view_row = min(index.row() for index in selected_rows)
+        target_row = max(0, min_view_row)
+
+        for index in selected_rows:
+            source_index = self.proxy_model.mapToSource(index)
+            entity = self.base_model._all_data[source_index.row()]
+            
+            # Update db and update local model data
+            if self.controllers.articles.update_connected_and_status(entity.id, 1, 1):
+                if status_col != -1:
+                    status_index = self.base_model.index(source_index.row(), status_col)
+                    self.base_model.setData(status_index, 1)
+                if connected_col != -1:
+                    connected_index = self.base_model.index(source_index.row(), connected_col)
+                    self.base_model.setData(connected_index, 1)
+
+        self.proxy_model.invalidateFilter()
+
+        if self.proxy_model.rowCount() > 0:
+            target_row = min(target_row, self.proxy_model.rowCount() - 1)
+            model_index = self.proxy_model.index(target_row, 0)
+            if model_index.isValid():
+                self.table_view.selectRow(target_row)
+                self.table_view.setCurrentIndex(model_index)
+                self.table_view.scrollTo(model_index)
 
     def update_pagination_label(self):
         """

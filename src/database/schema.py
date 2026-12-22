@@ -9,7 +9,8 @@ CREATE_TABLE_SQL = """
         article_url TEXT NOT NULL UNIQUE,
         article_content TEXT,
         created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
+        updated_at TEXT NOT NULL,
+        connected INTEGER DEFAULT 0
     );
 
     CREATE TABLE IF NOT EXISTS blacklist_phones (

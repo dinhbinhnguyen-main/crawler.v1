@@ -13,7 +13,7 @@ from src.robot.extractor import Extractor
 from src.utils.logger import get_logger
 from src.drivers.redis_driver import RedisDriver
 from src.services.manager_services import ServiceManager
-from src.constants import DB_PATH
+from src.constants import DB_PATH, BLOCKED_AUTHOR_NAMES
 
 class CssSelector:
     """
@@ -59,6 +59,7 @@ class CamoufoxWorker(QThread):
     """
     log_signal = Signal(str)
     data_extracted_signal = Signal(dict)
+    BLOCKED_RESOURCE_TYPES = {"image", "media", "font"}
 
     def __init__(self, worker_id: int, udd_path: str, config: dict, redis_driver: RedisDriver, service_manager: ServiceManager):
         super().__init__()
@@ -76,15 +77,17 @@ class CamoufoxWorker(QThread):
         self.extractor = Extractor(self.config['keywords'])
         self.target_groups = self.config['runtime'].get('groups', 1)
         self.posts_per_group = self.config['runtime'].get('posts', 200)
+        self._blacklisted_authors: set[str] | None = None
+        self._blacklisted_phones: set[str] | None = None
 
     def run(self):
         try:
             just_open = self.config.get('just_open_browser', False)
             show_window = True if just_open else self.config.get('runtime', {}).get('show_window', False)
 
-            # Clean up stale lock files from previous runs to prevent Juggler / browser launch crash
+            # Clean up stale lock files and version marker from previous runs to prevent launch crash
             if self.udd_path and os.path.exists(self.udd_path):
-                for lock_name in [".parentlock", "parent.lock", "lock"]:
+                for lock_name in [".parentlock", "parent.lock", "lock", "compatibility.ini"]:
                     lock_file = os.path.join(self.udd_path, lock_name)
                     if os.path.exists(lock_file):
                         try:
@@ -113,6 +116,8 @@ class CamoufoxWorker(QThread):
                     self.logger.info(f"[Worker {self.worker_id}] Browser closed manually.")
                     return True
 
+                self._setup_resource_blocking(page)
+                self._load_blacklists_cache()
                 self.logger.info(f"[Worker {self.worker_id}] Navigating to Facebook...")
                 groups_data = self._get_groups(page=page, inner_group_names=["bất động sản", "nhà", "đất", "thuê", "sang nhượng"])
                             
@@ -217,7 +222,6 @@ class CamoufoxWorker(QThread):
         if not self._safe_goto(page, search_url):
             self.logger.warning(f"[Worker {self.worker_id}] Failed to navigate to search results for '{keyword}'. Skipping.")
             return
-        page.wait_for_timeout(2000) 
         self.logger.info(f"[Worker {self.worker_id}] Search results loaded for '{keyword}'. Analyzing...")
 
         posts_crawled = 0
@@ -234,7 +238,7 @@ class CamoufoxWorker(QThread):
 
                 posts_crawled += 1
                 empty_retries = 0
-                page.wait_for_timeout(500)
+                page.wait_for_timeout(150)
             except TimeoutError:
                 empty_retries += 1
                 if empty_retries >= 5:
@@ -252,9 +256,38 @@ class CamoufoxWorker(QThread):
                 page.mouse.wheel(0, 800)
                 page.wait_for_timeout(2000)
 
+    def _setup_resource_blocking(self, page: Page) -> None:
+        """Aborts heavy non-essential resources (images, media, fonts) to save RAM/CPU."""
+        def _handle_route(route):
+            if route.request.resource_type in self.BLOCKED_RESOURCE_TYPES:
+                route.abort()
+            else:
+                route.continue_()
+
+        page.route("**/*", _handle_route)
+
+    def _load_blacklists_cache(self) -> None:
+        """Loads author and phone blacklists into memory once to avoid per-post SQLite queries."""
+        authors: set[str] = set()
+        phones: set[str] = set()
+        try:
+            conn = sqlite3.connect(DB_PATH)
+            cursor = conn.cursor()
+            cursor.execute("SELECT author_id FROM blacklist_author_ids")
+            authors = {row[0] for row in cursor.fetchall() if row[0]}
+            cursor.execute("SELECT phone_number FROM blacklist_phones")
+            phones = {row[0] for row in cursor.fetchall() if row[0]}
+            conn.close()
+        except Exception as e:
+            self.logger.error(f"[Worker {self.worker_id}] Error loading blacklists cache: {e}")
+        self._blacklisted_authors = authors
+        self._blacklisted_phones = phones
+
     def _is_author_blacklisted_db(self, author_id: str) -> bool:
         if not author_id:
             return False
+        if self._blacklisted_authors is not None:
+            return author_id in self._blacklisted_authors
         try:
             conn = sqlite3.connect(DB_PATH)
             cursor = conn.cursor()
@@ -269,6 +302,8 @@ class CamoufoxWorker(QThread):
     def _is_phone_blacklisted_db(self, phone_number: str) -> bool:
         if not phone_number:
             return False
+        if self._blacklisted_phones is not None:
+            return phone_number in self._blacklisted_phones
         try:
             conn = sqlite3.connect(DB_PATH)
             cursor = conn.cursor()
@@ -283,6 +318,7 @@ class CamoufoxWorker(QThread):
     def process_extracted_data(self, data: Dict[str, Any]):
         url = data.get('url')
         author_id = data.get('author_id')
+        author_name = data.get('author_name', '')
         content = data.get('content')
         if not url: 
             self.logger.debug(f"[Worker {self.worker_id}] ❌ Error retrieving URL. Skipping.")
@@ -290,6 +326,11 @@ class CamoufoxWorker(QThread):
 
         if self.redis.is_post_processed(url):
             self.logger.debug(f"[Worker {self.worker_id}] 🛑 Blocked by Redis: Post already processed.")
+            return
+
+        if author_name and author_name.strip().lower() in BLOCKED_AUTHOR_NAMES:
+            self.redis.mark_post_processed(url)
+            self.logger.debug(f"[Worker {self.worker_id}] 🛑 Blocked by Author Name: '{author_name}' is blocked/anonymous.")
             return
 
         if author_id and author_id != "unknown_uid" and self._is_author_blacklisted_db(author_id):
@@ -310,9 +351,8 @@ class CamoufoxWorker(QThread):
             return
 
         data['phone_number'] = phone_number
-        self.data_extracted_signal.emit(data)
-        
         self.redis.mark_post_processed(url)
+        self.data_extracted_signal.emit(data)
 
     def _analyze_article(self, page: Page, article_locator: Locator) -> Dict[str, Any]:
         author_name = ""
@@ -322,7 +362,7 @@ class CamoufoxWorker(QThread):
         content = ""
         try:
             try:
-                page.wait_for_selector(CssSelector.article_info, timeout=10_000)
+                article_locator.locator(CssSelector.article_info).first.wait_for(state="attached", timeout=3000)
             except Exception:
                 pass
 
@@ -333,11 +373,57 @@ class CamoufoxWorker(QThread):
                     author_info_locator = article_info_locator.nth(0)
                     author_name = author_info_locator.inner_text()
                     a_elements = author_info_locator.locator('a')
+                    target_a = None
                     if a_elements.count() > 0:
-                        author_url = a_elements.first.get_attribute('href') or ""
-                        if "?" in author_url:
-                            author_url = author_url.split("?")[0]
+                        target_a = a_elements.first
+                    else:
+                        ancestor_a = author_info_locator.locator('xpath=ancestor::a')
+                        if ancestor_a.count() > 0:
+                            target_a = ancestor_a.first
+
+                    if target_a is not None:
+                        start_time = time.time()
+                        while time.time() - start_time < 2.0:
+                            author_url = target_a.get_attribute('href') or ""
+                            if author_url and not author_url.endswith('#'):
+                                break
+                            try:
+                                target_a.scroll_into_view_if_needed(timeout=500)
+                                target_a.focus()
+                                target_a.hover(timeout=500)
+                            except Exception:
+                                pass
+                            page.wait_for_timeout(300)
                         author_id = self.extractor.extract_uid(author_url)
+
+                    # Fallback 1: check avatar/named link or explicit user/profile link inside article
+                    if (not author_id or author_id == "unknown_uid") and author_name:
+                        clean_name = author_name.strip().split("\n")[0].replace('"', '\\"')
+                        avatar_a = article_locator.locator(f'a[aria-label="{clean_name}"]').first
+                        if avatar_a.count() > 0:
+                            av_url = avatar_a.get_attribute('href') or ""
+                            av_uid = self.extractor.extract_uid(av_url)
+                            if av_uid != "unknown_uid":
+                                author_url = av_url
+                                author_id = av_uid
+
+                    # Fallback 2: if nth(0) was not the author link (e.g. pinned/group label), look for user/profile link
+                    if not author_id or author_id == "unknown_uid":
+                        fallback_a = article_locator.locator('a[href*="/user/"], a[href*="profile.php?id="]').first
+                        if fallback_a.count() > 0:
+                            fb_url = fallback_a.get_attribute('href') or ""
+                            fb_uid = self.extractor.extract_uid(fb_url)
+                            if fb_uid != "unknown_uid":
+                                author_url = fb_url
+                                author_id = fb_uid
+
+                    if not author_id or author_id == "unknown_uid":
+                        self.logger.warning(
+                            f"[Worker {self.worker_id}] ⚠️ unknown_uid | author_name={author_name!r} | raw_author_url={author_url!r}"
+                        )
+
+                    if "?" in author_url and "profile.php" not in author_url:
+                        author_url = author_url.split("?")[0]
             except Exception as e:
                 self.logger.debug(f"Error extracting author info: {e}")
 
@@ -354,12 +440,24 @@ class CamoufoxWorker(QThread):
                             if target_attr != '_blank':
                                 break
                             post_info_url_locator.hover()
-                            page.wait_for_timeout(500)
+                            page.wait_for_timeout(300)
                         post_url = post_info_url_locator.get_attribute('href') or ""
                         if "?" in post_url:
                             post_url = post_url.split("?")[0]
             except Exception as e:
                 self.logger.debug(f"Error extracting post url: {e}")
+
+            # Early exit before expanding "read more" and extracting full content
+            if not post_url or self.redis.is_post_processed(post_url):
+                return None
+
+            if author_name and author_name.strip().lower() in BLOCKED_AUTHOR_NAMES:
+                self.redis.mark_post_processed(post_url)
+                return None
+
+            if author_id and author_id != "unknown_uid" and self._is_author_blacklisted_db(author_id):
+                self.redis.mark_post_processed(post_url)
+                return None
 
             # Extract message content safely (clicking "read more" if visible)
             try:
@@ -402,7 +500,7 @@ class CamoufoxWorker(QThread):
         try:
             self.logger.info(f"[Worker {self.worker_id}] Navigating to: {url}")
             page.goto(url, wait_until="domcontentloaded", timeout=60000)
-            time.sleep(2)
+            page.wait_for_timeout(1000)
             return True
         except Exception as e:
             self.logger.error(f"[Worker {self.worker_id}] Failed to navigate to {url}: {str(e)}")

@@ -4,6 +4,7 @@ from src.services.manager_services import ServiceManager
 from src.entities import Articles
 from src.drivers.redis_driver import RedisDriver
 from src.robot.extractor import Extractor
+from src.constants import BLOCKED_AUTHOR_NAMES
 
 class ArticleController:
     """
@@ -29,6 +30,9 @@ class ArticleController:
         """
         if not url.strip():
             return False, "Article URL cannot be empty."
+
+        if author_name and author_name.strip().lower() in BLOCKED_AUTHOR_NAMES:
+            return False, f"Author '{author_name}' is blocked/anonymous. Article ignored."
 
         if self.services.blacklists.is_author_blacklisted(author_id):
             return False, f"Author ID {author_id} is blacklisted. Article ignored."
@@ -67,6 +71,9 @@ class ArticleController:
     
     def update_status(self, article_id: str, status: int) -> bool:
         return self.services.articles.update_status(article_id, status)
+    
+    def update_connected_and_status(self, article_id: str, connected: int, status: int) -> bool:
+        return self.services.articles.update_connected_and_status(article_id, connected, status)
     
     def get_total_articles_count(self) -> int:
         return self.services.articles.count_articles()

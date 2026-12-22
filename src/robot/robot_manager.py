@@ -3,6 +3,7 @@ from src.utils.logger import get_logger
 from src.robot.camoufox_controller import CamoufoxWorker
 from src.drivers.redis_driver import RedisDriver
 from src.services.manager_services import ServiceManager
+from src.constants import BLOCKED_AUTHOR_NAMES
 
 class RobotManager(QObject):
     """
@@ -24,6 +25,7 @@ class RobotManager(QObject):
         self.redis = redis_driver
         self.services = service_manager
         self.workers = []
+        self._pending_workers = []
 
     def start_crawling(self, config_data: dict):
         """
@@ -41,6 +43,10 @@ class RobotManager(QObject):
         self._emit_log(f"⚙️ Preparing to launch {len(udds)} worker threads...")
 
         self.workers.clear()
+        self._pending_workers.clear()
+
+        just_open = config_data.get("just_open_browser", False)
+        max_concurrent = len(udds) if just_open else max(1, int(config_data.get("runtime", {}).get("max_workers", 2)))
         
         for idx, udd_path in enumerate(udds):
             worker = CamoufoxWorker(
@@ -51,12 +57,15 @@ class RobotManager(QObject):
                 service_manager=self.services
             )
             worker.log_signal.connect(self._emit_log)
-            worker.finished.connect(self._check_all_finished)
+            worker.finished.connect(self._on_worker_finished)
             worker.data_extracted_signal.connect(self._save_to_database)
             self.workers.append(worker)
+            self._pending_workers.append(worker)
 
-        for worker in self.workers:
-            worker.start()
+        self._emit_log(f"⚡ Concurrency limit: max {max_concurrent} browser worker(s) at a time.")
+        for _ in range(min(max_concurrent, len(self._pending_workers))):
+            next_worker = self._pending_workers.pop(0)
+            next_worker.start()
 
     def _emit_log(self, message: str):
         """
@@ -67,16 +76,26 @@ class RobotManager(QObject):
         """
         self.log_signal.emit(message)
 
-    def _check_all_finished(self):
+    def _on_worker_finished(self):
         """
-        Verifies if all active workers have completed their execution.
+        Starts the next queued worker if any, or emits finished_signal when all complete.
         """
+        if self._pending_workers:
+            next_worker = self._pending_workers.pop(0)
+            next_worker.start()
+            return
+
         if all(not worker.isRunning() for worker in self.workers):
             self._emit_log("🎉 ALL THREADS HAVE COMPLETED THEIR TASKS!")
             self.finished_signal.emit()
 
     def _save_to_database(self, data: dict):
         """This function runs on the Main Thread, ensuring thread safety for SQLite."""
+        author_name = data.get('author_name', '').strip()
+        if author_name.lower() in BLOCKED_AUTHOR_NAMES:
+            self._emit_log(f"🛑 Ignored article: Author '{author_name}' is blocked.")
+            return
+
         success = self.services.articles.create_article(
             status = data.get("status", 0),
             author_name=data.get('author_name', ''),

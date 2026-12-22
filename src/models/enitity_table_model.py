@@ -50,6 +50,12 @@ class EntityTableModel(QAbstractTableModel):
                 except (ValueError, TypeError):
                     status_val = 0
                 return "✅ Checked" if status_val == 1 else "⬜ Unchecked"
+            if field_name == "connected":
+                try:
+                    conn_val = int(value)
+                except (ValueError, TypeError):
+                    conn_val = 0
+                return "🔌 Connected" if conn_val == 1 else "❌ Disconnected"
             return str(value)
 
         if role == Qt.ItemDataRole.BackgroundRole:

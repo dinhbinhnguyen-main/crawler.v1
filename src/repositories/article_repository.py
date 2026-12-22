@@ -18,16 +18,25 @@ class ArticleRepository(BaseRepository):
         """
         query = QSqlQuery(self.db)
         query.prepare("""
-            INSERT INTO articles (id, status, author_name, author_id, phone_number, article_url, article_content, created_at, updated_at)
-            VALUES (:id, :status, :author_name, :author_id, :phone_number, :article_url, :article_content, :created_at, :updated_at)
+            INSERT OR IGNORE INTO articles (id, status, author_name, author_id, phone_number, article_url, article_content, created_at, updated_at, connected)
+            VALUES (:id, :status, :author_name, :author_id, :phone_number, :article_url, :article_content, :created_at, :updated_at, :connected)
         """)
         
         for key, value in article.to_dict().items():
             query.bindValue(f":{key}", value)
 
         if not query.exec():
-            self.logger.error(f"Failed to insert article: {query.lastError().text()}")
+            error_text = query.lastError().text()
+            if "UNIQUE constraint failed" in error_text:
+                self.logger.debug(f"Article already exists in database (duplicate URL: {article.article_url}). Skipped.")
+            else:
+                self.logger.error(f"Failed to insert article: {error_text}")
             return False
+
+        if query.numRowsAffected() == 0:
+            self.logger.debug(f"Article already exists in database (duplicate URL: {article.article_url}). Skipped.")
+            return False
+
         return True
 
     def get_by_id(self, article_id: str) -> Optional[Articles]:
@@ -73,6 +82,7 @@ class ArticleRepository(BaseRepository):
                 phone_number = :phone_number, 
                 article_url = :article_url, 
                 article_content = :article_content, 
+                connected = :connected,
                 updated_at = :updated_at
             WHERE id = :id
         """)
@@ -130,6 +140,7 @@ class ArticleRepository(BaseRepository):
             phone_number=query.value("phone_number"),
             article_url=query.value("article_url"),
             article_content=query.value("article_content"),
+            connected=query.value("connected") if query.value("connected") is not None else 0,
             created_at=query.value("created_at"),
             updated_at=query.value("updated_at")
         )
@@ -182,6 +193,21 @@ class ArticleRepository(BaseRepository):
 
         if not query.exec():
             self.logger.error(f"Failed to update article status: {query.lastError().text()}")
+            return False
+        return True
+
+    def update_connected_and_status(self, article_id: str, connected: int, status: int) -> bool:
+        """
+        Updates both the status and the connected fields of an article.
+        """
+        query = QSqlQuery(self.db)
+        query.prepare("UPDATE articles SET status = :status, connected = :connected WHERE id = :id")
+        query.bindValue(":status", status)
+        query.bindValue(":connected", connected)
+        query.bindValue(":id", article_id)
+
+        if not query.exec():
+            self.logger.error(f"Failed to update article connected and status: {query.lastError().text()}")
             return False
         return True
     

@@ -50,6 +50,7 @@ class Articles(BaseEntity):
     phone_number: str = ""
     article_url: str = ""
     article_content: str = ""
+    connected: int = 0
 
 @dataclass
 class BlacklistPhones(BaseEntity):

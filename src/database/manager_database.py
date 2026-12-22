@@ -39,6 +39,18 @@ class DatabaseManager:
         else:
             self.logger.info("All tables have been created or already exist.")
 
+        # Check if 'connected' column exists in articles table, add it if not present
+        if query.exec("PRAGMA table_info(articles)"):
+            columns = []
+            while query.next():
+                columns.append(query.value("name"))
+            if columns and "connected" not in columns:
+                self.logger.info("Upgrading database: adding 'connected' column to 'articles' table.")
+                if not query.exec("ALTER TABLE articles ADD COLUMN connected INTEGER DEFAULT 0"):
+                    self.logger.error(f"Failed to add 'connected' column: {query.lastError().text()}")
+                else:
+                    self.logger.info("Successfully added 'connected' column to 'articles'.")
+
     def get_db(self) -> QSqlDatabase:
         """
         Returns the active QSqlDatabase connection object.
