@@ -51,6 +51,9 @@ class Articles(BaseEntity):
     article_url: str = ""
     article_content: str = ""
     connected: int = 0
+    lead_score: int = 50
+    filter_tags: str = ""
+    content_hash: str = ""
 
 @dataclass
 class BlacklistPhones(BaseEntity):

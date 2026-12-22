@@ -67,6 +67,49 @@ class TestExtractor(unittest.TestCase):
             "unknown_uid",
         )
 
+    def test_negative_keywords_respect_exemption_phrases(self):
+        ext = Extractor({"positive": ["chính chủ"], "negative": ["môi giới", "trung gian"]})
+        self.assertFalse(ext.has_negative_keywords("Chính chủ bán nhà Quận 7, miễn môi giới và không tiếp trung gian."))
+        self.assertTrue(ext.has_negative_keywords("Nhận ký gửi nhà đất, môi giới hoa hồng 1%."))
+
+    def test_content_hash_deduplication(self):
+        h1 = Extractor.compute_content_hash("Bán nhà chính chủ 5 tỷ! LH 0901.234.567", "10001", ["0901234567"])
+        h2 = Extractor.compute_content_hash("Bán nhà chính chủ 5 tỷ LH 0901234567", "10001", ["0901234567"])
+        h3 = Extractor.compute_content_hash("Cho thuê căn hộ 2PN 12tr", "10001", ["0901234567"])
+        self.assertEqual(h1, h2)
+        self.assertNotEqual(h1, h3)
+
+    def test_score_article_rules(self):
+        # Owner with phone and exemption phrase -> high score
+        score_owner, tags_owner = Extractor.score_article(
+            "Chính chủ bán nhà 3 tầng đường rộng 6m, sổ đỏ chính chủ, miễn môi giới. LH 0901234567",
+            "1000123456",
+            ["0901234567"],
+        )
+        self.assertGreaterEqual(score_owner, 80)
+        self.assertIn("NO_BROKER_CLAIM", tags_owner)
+        self.assertIn("OWNER_SIGNAL", tags_owner)
+
+        # Missing phone -> kept but penalized with NO_PHONE
+        score_nophone, tags_nophone = Extractor.score_article(
+            "Bán nhà mặt tiền trung tâm quận 1 diện tích 50m2 giá tốt cho người mua ở",
+            "1000123456",
+            [],
+        )
+        self.assertLess(score_nophone, 40)
+        self.assertIn("NO_PHONE", tags_nophone)
+
+        # Repeat poster (>= 3 posts) -> flagged SUSPECT_BROKER
+        score_broker, tags_broker = Extractor.score_article(
+            "Bán gấp lô đất đẹp giá rẻ hoa hồng cao liên hệ ngay 0901234567",
+            "1000123456",
+            ["0901234567"],
+            author_post_count=4,
+            phone_post_count=4,
+        )
+        self.assertLess(score_broker, 20)
+        self.assertIn("SUSPECT_BROKER(4)", tags_broker)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -14,6 +14,7 @@ from src.repositories.manager_repositories import RepositoryManager
 from src.services.manager_services import ServiceManager
 from src.controllers.manager_controllers import ControllerManager
 from src.drivers.redis_driver import RedisDriver
+from src.constants import REDIS_HOST, REDIS_PORT
 
 
 PROFILES_DIR = os.path.join(current_dir, "bin", "profiles")
@@ -133,7 +134,7 @@ def run_crawler_cli(args: argparse.Namespace):
         redis_driver = RedisDriver()
 
         if not redis_driver.ping():
-            print("⚠️ Redis Warning: Cannot connect to Redis (expected on localhost:6380).")
+            print(f"⚠️ Redis Warning: Cannot connect to Redis (expected on {REDIS_HOST}:{REDIS_PORT}).")
             print("   Blacklist matching and cache may be unavailable.")
 
         controller_manager = ControllerManager(service_manager, redis_driver)
@@ -203,6 +204,9 @@ def run_stats_cli(args: argparse.Namespace):
     checked_count = sum(1 for a in all_articles if getattr(a, 'status', 0) == 1)
     unchecked_count = total_articles - checked_count
     connected_count = sum(1 for a in all_articles if getattr(a, 'connected', 0) == 1)
+    high_score_count = sum(1 for a in all_articles if getattr(a, 'lead_score', 50) >= 70)
+    no_phone_count = sum(1 for a in all_articles if 'NO_PHONE' in getattr(a, 'filter_tags', ''))
+    suspect_broker_count = sum(1 for a in all_articles if 'SUSPECT_BROKER' in getattr(a, 'filter_tags', ''))
 
     blacklisted_phones = controller_manager.blacklists.fetch_all_phones()
     blacklisted_authors = controller_manager.blacklists.fetch_all_authors()
@@ -214,6 +218,9 @@ def run_stats_cli(args: argparse.Namespace):
     print(f"   • Unchecked (Status 0)  : {unchecked_count}")
     print(f"   • Checked (Status 1)    : {checked_count}")
     print(f"   • Connected             : {connected_count}")
+    print(f"   • High Score (>= 70)    : {high_score_count}")
+    print(f"   • No Phone (NO_PHONE)   : {no_phone_count}")
+    print(f"   • Suspect Broker        : {suspect_broker_count}")
     print("-" * 50)
     print(f"🚫 Blacklisted Phones      : {len(blacklisted_phones)}")
     print(f"🚫 Blacklisted Author UIDs : {len(blacklisted_authors)}")
@@ -292,7 +299,11 @@ def run_articles_cli(args: argparse.Namespace):
     for a in articles:
         status_icon = "✅" if getattr(a, 'status', 0) == 1 else "⏳"
         conn_icon = "🔗" if getattr(a, 'connected', 0) == 1 else "  "
-        print(f"[{a.id}] {status_icon} {conn_icon} Author: {a.author_name} (UID: {a.author_id}) | Phone: {a.phone_number}")
+        score = getattr(a, 'lead_score', 50)
+        tags = getattr(a, 'filter_tags', '')
+        tag_str = f" | Tags: {tags}" if tags else ""
+        print(f"[{a.id}] {status_icon} {conn_icon} Score: {score}{tag_str}")
+        print(f"     Author: {a.author_name} (UID: {a.author_id}) | Phone: {a.phone_number}")
         print(f"     URL: {a.article_url}")
         content_preview = (a.article_content[:100] + '...') if a.article_content and len(a.article_content) > 100 else a.article_content
         print(f"     Content: {content_preview}\n")

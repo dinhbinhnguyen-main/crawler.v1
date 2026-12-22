@@ -40,7 +40,18 @@ class ArticleController:
         # Extract phone numbers from content if present
         extractor = Extractor({"positive": [], "negative": []})
         phones = extractor.extract_phones(content)
-        phone_number = phones[0] if phones else ""
+        phone_number = ", ".join(phones)
+        content_hash = extractor.compute_content_hash(content, author_id, phones)
+        author_count, phone_count = self.services.articles.count_distinct_posts_by_author_or_phones(
+            author_id, phones
+        )
+        lead_score, filter_tags = Extractor.score_article(
+            content=content,
+            author_id=author_id,
+            phones=phones,
+            author_post_count=author_count,
+            phone_post_count=phone_count,
+        )
 
         success = self.services.articles.create_article(
             status=0,
@@ -48,7 +59,10 @@ class ArticleController:
             author_id=author_id,
             phone_number=phone_number,
             article_url=url,
-            article_content=content
+            article_content=content,
+            lead_score=lead_score,
+            filter_tags=filter_tags,
+            content_hash=content_hash,
         )
         
         if success:
@@ -87,12 +101,13 @@ class ArticleController:
         
         for article in all_articles:
             a_id = str(getattr(article, "author_id", "")).strip()
-            p_num = str(getattr(article, "phone_number", "")).strip()
+            p_raw = str(getattr(article, "phone_number", "")).strip()
+            article_phones = {p.strip() for p in p_raw.split(",") if p.strip()}
             status = int(getattr(article, "status", 0))
             if status == 1:
                 continue
-                
-            if (a_id and a_id in author_ids) or (p_num and p_num in phone_numbers):
+
+            if (a_id and a_id in author_ids) or (article_phones & set(phone_numbers)):
                 if self.delete_article(article.id)[0]:
                     deleted_articles.append(article)
                     

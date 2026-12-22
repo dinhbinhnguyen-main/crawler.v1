@@ -1,6 +1,7 @@
 from PySide6.QtCore import QObject, Signal
 from src.utils.logger import get_logger
 from src.robot.camoufox_controller import CamoufoxWorker
+from src.robot.extractor import Extractor
 from src.drivers.redis_driver import RedisDriver
 from src.services.manager_services import ServiceManager
 from src.constants import BLOCKED_AUTHOR_NAMES
@@ -90,19 +91,41 @@ class RobotManager(QObject):
             self.finished_signal.emit()
 
     def _save_to_database(self, data: dict):
-        """This function runs on the Main Thread, ensuring thread safety for SQLite."""
+        """This function runs on the Main Thread, ensuring thread safety."""
         author_name = data.get('author_name', '').strip()
         if author_name.lower() in BLOCKED_AUTHOR_NAMES:
             self._emit_log(f"🛑 Ignored article: Author '{author_name}' is blocked.")
             return
 
+        author_id = data.get('author_id', '')
+        content = data.get('content', '')
+        phone_str = data.get('phone_number', '')
+        phones = data.get('phones') or [p.strip() for p in phone_str.split(',') if p.strip()]
+
+        author_count, phone_count = self.services.articles.count_distinct_posts_by_author_or_phones(
+            author_id, phones
+        )
+        lead_score, filter_tags = Extractor.score_article(
+            content=content,
+            author_id=author_id,
+            phones=phones,
+            author_post_count=author_count,
+            phone_post_count=phone_count,
+        )
+
         success = self.services.articles.create_article(
-            status = data.get("status", 0),
-            author_name=data.get('author_name', ''),
-            author_id=data.get('author_id', ''),
+            status=data.get("status", 0),
+            author_name=author_name,
+            author_id=author_id,
             article_url=data.get('url', ''),
-            article_content=data.get('content', ''),
-            phone_number=data.get('phone_number', '')
+            article_content=content,
+            phone_number=phone_str,
+            lead_score=lead_score,
+            filter_tags=filter_tags,
+            content_hash=data.get('content_hash', ''),
         )
         if success:
-            self._emit_log(f"✅ Successfully saved article from {data.get('author_id')} to the database.")
+            tag_info = f" [{filter_tags}]" if filter_tags else ""
+            self._emit_log(
+                f"✅ Saved article from {author_id} (Score: {lead_score}{tag_info})."
+            )

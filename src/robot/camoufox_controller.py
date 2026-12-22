@@ -1,8 +1,5 @@
 import os
-import re
 import time
-import sqlite3
-import traceback
 import urllib.parse
 from typing import List, Dict, Any
 from PySide6.QtCore import QThread, Signal
@@ -13,7 +10,7 @@ from src.robot.extractor import Extractor
 from src.utils.logger import get_logger
 from src.drivers.redis_driver import RedisDriver
 from src.services.manager_services import ServiceManager
-from src.constants import DB_PATH, BLOCKED_AUTHOR_NAMES
+from src.constants import BLOCKED_AUTHOR_NAMES
 
 class CssSelector:
     """
@@ -77,8 +74,6 @@ class CamoufoxWorker(QThread):
         self.extractor = Extractor(self.config['keywords'])
         self.target_groups = self.config['runtime'].get('groups', 1)
         self.posts_per_group = self.config['runtime'].get('posts', 200)
-        self._blacklisted_authors: set[str] | None = None
-        self._blacklisted_phones: set[str] | None = None
 
     def run(self):
         try:
@@ -117,7 +112,6 @@ class CamoufoxWorker(QThread):
                     return True
 
                 self._setup_resource_blocking(page)
-                self._load_blacklists_cache()
                 self.logger.info(f"[Worker {self.worker_id}] Navigating to Facebook...")
                 groups_data = self._get_groups(page=page, inner_group_names=["bất động sản", "nhà", "đất", "thuê", "sang nhượng"])
                             
@@ -266,61 +260,30 @@ class CamoufoxWorker(QThread):
 
         page.route("**/*", _handle_route)
 
-    def _load_blacklists_cache(self) -> None:
-        """Loads author and phone blacklists into memory once to avoid per-post SQLite queries."""
-        authors: set[str] = set()
-        phones: set[str] = set()
-        try:
-            conn = sqlite3.connect(DB_PATH)
-            cursor = conn.cursor()
-            cursor.execute("SELECT author_id FROM blacklist_author_ids")
-            authors = {row[0] for row in cursor.fetchall() if row[0]}
-            cursor.execute("SELECT phone_number FROM blacklist_phones")
-            phones = {row[0] for row in cursor.fetchall() if row[0]}
-            conn.close()
-        except Exception as e:
-            self.logger.error(f"[Worker {self.worker_id}] Error loading blacklists cache: {e}")
-        self._blacklisted_authors = authors
-        self._blacklisted_phones = phones
-
-    def _is_author_blacklisted_db(self, author_id: str) -> bool:
-        if not author_id:
+    def _is_author_blacklisted(self, author_id: str) -> bool:
+        if not author_id or author_id == "unknown_uid":
             return False
-        if self._blacklisted_authors is not None:
-            return author_id in self._blacklisted_authors
-        try:
-            conn = sqlite3.connect(DB_PATH)
-            cursor = conn.cursor()
-            cursor.execute("SELECT 1 FROM blacklist_author_ids WHERE author_id = ?", (author_id,))
-            res = cursor.fetchone()
-            conn.close()
-            return res is not None
-        except Exception as e:
-            self.logger.error(f"[Worker {self.worker_id}] Error checking blacklisted author in DB: {e}")
-            return False
+        if self.redis.is_author_blacklisted(author_id):
+            return True
+        if not self.redis.ping():
+            return self.services.blacklists.is_author_blacklisted(author_id)
+        return False
 
-    def _is_phone_blacklisted_db(self, phone_number: str) -> bool:
+    def _is_phone_blacklisted(self, phone_number: str) -> bool:
         if not phone_number:
             return False
-        if self._blacklisted_phones is not None:
-            return phone_number in self._blacklisted_phones
-        try:
-            conn = sqlite3.connect(DB_PATH)
-            cursor = conn.cursor()
-            cursor.execute("SELECT 1 FROM blacklist_phones WHERE phone_number = ?", (phone_number,))
-            res = cursor.fetchone()
-            conn.close()
-            return res is not None
-        except Exception as e:
-            self.logger.error(f"[Worker {self.worker_id}] Error checking blacklisted phone in DB: {e}")
-            return False
+        if self.redis.is_phone_blacklisted(phone_number):
+            return True
+        if not self.redis.ping():
+            return self.services.blacklists.is_phone_blacklisted(phone_number)
+        return False
 
     def process_extracted_data(self, data: Dict[str, Any]):
         url = data.get('url')
-        author_id = data.get('author_id')
+        author_id = data.get('author_id', '')
         author_name = data.get('author_name', '')
-        content = data.get('content')
-        if not url: 
+        content = data.get('content', '')
+        if not url:
             self.logger.debug(f"[Worker {self.worker_id}] ❌ Error retrieving URL. Skipping.")
             return
 
@@ -333,16 +296,15 @@ class CamoufoxWorker(QThread):
             self.logger.debug(f"[Worker {self.worker_id}] 🛑 Blocked by Author Name: '{author_name}' is blocked/anonymous.")
             return
 
-        if author_id and author_id != "unknown_uid" and self._is_author_blacklisted_db(author_id):
+        if self._is_author_blacklisted(author_id):
             self.redis.mark_post_processed(url)
             self.logger.debug(f"[Worker {self.worker_id}] 🛑 Blocked by Blacklist: Author {author_id} is blacklisted.")
             return
 
         phones = self.extractor.extract_phones(content)
-        phone_number = phones[0] if phones else ""
-        if phone_number and self._is_phone_blacklisted_db(phone_number):
+        if any(self._is_phone_blacklisted(p) for p in phones):
             self.redis.mark_post_processed(url)
-            self.logger.debug(f"[Worker {self.worker_id}] 🛑 Blocked by Blacklist: Phone {phone_number} is blacklisted.")
+            self.logger.debug(f"[Worker {self.worker_id}] 🛑 Blocked by Blacklist: Phone in {phones} is blacklisted.")
             return
 
         if self.extractor.has_negative_keywords(content):
@@ -350,8 +312,18 @@ class CamoufoxWorker(QThread):
             self.logger.debug(f"[Worker {self.worker_id}] 🛑 Blocked by Negative Keyword: Post contains forbidden keywords.")
             return
 
-        data['phone_number'] = phone_number
+        content_hash = self.extractor.compute_content_hash(content, author_id, phones)
+        if content_hash and self.redis.is_content_processed(content_hash):
+            self.redis.mark_post_processed(url)
+            self.logger.debug(f"[Worker {self.worker_id}] 🛑 Blocked by Content Deduplication: Duplicate post across groups.")
+            return
+
+        data['phones'] = phones
+        data['phone_number'] = ", ".join(phones)
+        data['content_hash'] = content_hash
         self.redis.mark_post_processed(url)
+        if content_hash:
+            self.redis.mark_content_processed(content_hash)
         self.data_extracted_signal.emit(data)
 
     def _analyze_article(self, page: Page, article_locator: Locator) -> Dict[str, Any]:
@@ -455,7 +427,7 @@ class CamoufoxWorker(QThread):
                 self.redis.mark_post_processed(post_url)
                 return None
 
-            if author_id and author_id != "unknown_uid" and self._is_author_blacklisted_db(author_id):
+            if self._is_author_blacklisted(author_id):
                 self.redis.mark_post_processed(post_url)
                 return None
 

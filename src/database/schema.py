@@ -2,7 +2,7 @@
 CREATE_TABLE_SQL = """
     CREATE TABLE IF NOT EXISTS articles (
         id TEXT PRIMARY KEY,
-        status INTEGER,
+        status INTEGER DEFAULT 0,
         author_name TEXT NOT NULL,
         author_id TEXT NOT NULL,
         phone_number TEXT NOT NULL,
@@ -10,7 +10,10 @@ CREATE_TABLE_SQL = """
         article_content TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
-        connected INTEGER DEFAULT 0
+        connected INTEGER DEFAULT 0,
+        lead_score INTEGER DEFAULT 50,
+        filter_tags TEXT DEFAULT '',
+        content_hash TEXT DEFAULT ''
     );
 
     CREATE TABLE IF NOT EXISTS blacklist_phones (
@@ -26,4 +29,12 @@ CREATE_TABLE_SQL = """
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
     );
+"""
+
+CREATE_INDEX_SQL = """
+    CREATE INDEX IF NOT EXISTS idx_articles_score_created ON articles (lead_score DESC, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_articles_author_id ON articles (author_id);
+    CREATE INDEX IF NOT EXISTS idx_articles_phone_number ON articles (phone_number);
+    CREATE INDEX IF NOT EXISTS idx_articles_content_hash ON articles (content_hash);
+    CREATE INDEX IF NOT EXISTS idx_articles_status ON articles (status);
 """

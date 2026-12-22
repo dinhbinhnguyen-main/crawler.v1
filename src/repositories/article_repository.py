@@ -1,11 +1,12 @@
-from typing import List, Optional
-from PySide6.QtSql import QSqlQuery
+from typing import List, Optional, Tuple
+from sqlalchemy import text
 from src.repositories.base_repository import BaseRepository
 from src.entities import Articles
 
+
 class ArticleRepository(BaseRepository):
     """
-    Repository for managing Articles entity CRUD operations.
+    Repository for managing Articles entity CRUD operations via SQLAlchemy.
     """
 
     def __init__(self, db_manager):
@@ -14,30 +15,33 @@ class ArticleRepository(BaseRepository):
 
     def insert(self, article: Articles) -> bool:
         """
-        Inserts a new article entity into the database.
+        Inserts a new article entity into the database (ignores duplicate article_url).
         """
-        query = QSqlQuery(self.db)
-        query.prepare("""
-            INSERT OR IGNORE INTO articles (id, status, author_name, author_id, phone_number, article_url, article_content, created_at, updated_at, connected)
-            VALUES (:id, :status, :author_name, :author_id, :phone_number, :article_url, :article_content, :created_at, :updated_at, :connected)
+        sql = text("""
+            INSERT INTO articles (
+                id, status, author_name, author_id, phone_number,
+                article_url, article_content, created_at, updated_at,
+                connected, lead_score, filter_tags, content_hash
+            )
+            VALUES (
+                :id, :status, :author_name, :author_id, :phone_number,
+                :article_url, :article_content, :created_at, :updated_at,
+                :connected, :lead_score, :filter_tags, :content_hash
+            )
+            ON CONFLICT (article_url) DO NOTHING
         """)
-        
-        for key, value in article.to_dict().items():
-            query.bindValue(f":{key}", value)
-
-        if not query.exec():
-            error_text = query.lastError().text()
-            if "UNIQUE constraint failed" in error_text:
-                self.logger.debug(f"Article already exists in database (duplicate URL: {article.article_url}). Skipped.")
-            else:
-                self.logger.error(f"Failed to insert article: {error_text}")
+        try:
+            with self.engine.begin() as conn:
+                result = conn.execute(sql, article.to_dict())
+                if result.rowcount == 0:
+                    self.logger.debug(
+                        f"Article already exists in database (duplicate URL: {article.article_url}). Skipped."
+                    )
+                    return False
+                return True
+        except Exception as e:
+            self.logger.error(f"Failed to insert article: {e}")
             return False
-
-        if query.numRowsAffected() == 0:
-            self.logger.debug(f"Article already exists in database (duplicate URL: {article.article_url}). Skipped.")
-            return False
-
-        return True
 
     def get_by_id(self, article_id: str) -> Optional[Articles]:
         """
@@ -45,27 +49,25 @@ class ArticleRepository(BaseRepository):
         """
         if article_id in self.pending_deletions:
             return None
-        query = QSqlQuery(self.db)
-        query.prepare("SELECT * FROM articles WHERE id = :id")
-        query.bindValue(":id", article_id)
-
-        if query.exec() and query.next():
-            return self._map_to_entity(query)
-        return None
+        sql = text("SELECT * FROM articles WHERE id = :id")
+        with self.engine.connect() as conn:
+            row = conn.execute(sql, {"id": article_id}).fetchone()
+            return self._map_to_entity(row) if row else None
 
     def get_all(self) -> List[Articles]:
         """
         Retrieves all articles from the database.
         """
         articles = []
-        query = QSqlQuery(self.db)
-        if query.exec("SELECT * FROM articles"):
-            while query.next():
-                entity = self._map_to_entity(query)
-                if entity.id not in self.pending_deletions:
-                    articles.append(entity)
-        else:
-            self.logger.error(f"Failed to retrieve all articles: {query.lastError().text()}")
+        sql = text("SELECT * FROM articles")
+        try:
+            with self.engine.connect() as conn:
+                for row in conn.execute(sql):
+                    entity = self._map_to_entity(row)
+                    if entity.id not in self.pending_deletions:
+                        articles.append(entity)
+        except Exception as e:
+            self.logger.error(f"Failed to retrieve all articles: {e}")
         return articles
 
     def update(self, article: Articles) -> bool:
@@ -73,27 +75,28 @@ class ArticleRepository(BaseRepository):
         Updates an existing article entity.
         """
         article.touch()
-        query = QSqlQuery(self.db)
-        query.prepare("""
-            UPDATE articles 
+        sql = text("""
+            UPDATE articles
             SET status = :status,
-                author_name = :author_name, 
-                author_id = :author_id, 
-                phone_number = :phone_number, 
-                article_url = :article_url, 
-                article_content = :article_content, 
+                author_name = :author_name,
+                author_id = :author_id,
+                phone_number = :phone_number,
+                article_url = :article_url,
+                article_content = :article_content,
                 connected = :connected,
+                lead_score = :lead_score,
+                filter_tags = :filter_tags,
+                content_hash = :content_hash,
                 updated_at = :updated_at
             WHERE id = :id
         """)
-
-        for key, value in article.to_dict().items():
-            query.bindValue(f":{key}", value)
-
-        if not query.exec():
-            self.logger.error(f"Failed to update article: {query.lastError().text()}")
+        try:
+            with self.engine.begin() as conn:
+                conn.execute(sql, article.to_dict())
+            return True
+        except Exception as e:
+            self.logger.error(f"Failed to update article: {e}")
             return False
-        return True
 
     def delete(self, article_id: str) -> bool:
         """
@@ -114,114 +117,135 @@ class ArticleRepository(BaseRepository):
         """
         if not self.pending_deletions:
             return
-            
-        query = QSqlQuery(self.db)
+
         ids_list = list(self.pending_deletions)
         chunk_size = 500
-        for i in range(0, len(ids_list), chunk_size):
-            chunk = ids_list[i : i + chunk_size]
-            placeholders = ",".join(f":id{idx}" for idx in range(len(chunk)))
-            query.prepare(f"DELETE FROM articles WHERE id IN ({placeholders})")
-            for idx, entity_id in enumerate(chunk):
-                query.bindValue(f":id{idx}", entity_id)
-            if not query.exec():
-                self.logger.error(f"Failed to commit batch deletion: {query.lastError().text()}")
-        self.pending_deletions.clear()
+        try:
+            with self.engine.begin() as conn:
+                for i in range(0, len(ids_list), chunk_size):
+                    chunk = ids_list[i : i + chunk_size]
+                    placeholders = ",".join(f":id{idx}" for idx in range(len(chunk)))
+                    params = {f"id{idx}": entity_id for idx, entity_id in enumerate(chunk)}
+                    conn.execute(text(f"DELETE FROM articles WHERE id IN ({placeholders})"), params)
+            self.pending_deletions.clear()
+        except Exception as e:
+            self.logger.error(f"Failed to commit batch deletion: {e}")
 
-    def _map_to_entity(self, query: QSqlQuery) -> Articles:
+    def _map_to_entity(self, row) -> Articles:
         """
-        Maps a QSqlQuery result row to an Articles dataclass.
+        Maps a SQLAlchemy row to an Articles dataclass.
         """
+        m = row._mapping
         return Articles(
-            id=query.value("id"),
-            status=query.value("status"),
-            author_name=query.value("author_name"),
-            author_id=query.value("author_id"),
-            phone_number=query.value("phone_number"),
-            article_url=query.value("article_url"),
-            article_content=query.value("article_content"),
-            connected=query.value("connected") if query.value("connected") is not None else 0,
-            created_at=query.value("created_at"),
-            updated_at=query.value("updated_at")
+            id=m["id"],
+            status=m["status"] if m["status"] is not None else 0,
+            author_name=m["author_name"] or "",
+            author_id=m["author_id"] or "",
+            phone_number=m["phone_number"] or "",
+            article_url=m["article_url"] or "",
+            article_content=m["article_content"] or "",
+            connected=m["connected"] if m.get("connected") is not None else 0,
+            lead_score=m["lead_score"] if m.get("lead_score") is not None else 50,
+            filter_tags=m.get("filter_tags") or "",
+            content_hash=m.get("content_hash") or "",
+            created_at=m["created_at"] or "",
+            updated_at=m["updated_at"] or "",
         )
-    
+
     def get_articles_paginated(self, limit: int, offset: int) -> List[Articles]:
         """
-        Retrieves a list of articles from the database with pagination support.
-
-        Fetches records sorted by creation date in descending order to ensure 
-        the most recent articles appear first.
-
-        Args:
-            limit (int): The maximum number of records to retrieve.
-            offset (int): The starting index from which to begin retrieval.
-
-        Returns:
-            List[Articles]: A list of article entities matching the criteria.
+        Retrieves paginated articles sorted by highest lead_score first, then newest created_at.
         """
         articles = []
-        query = QSqlQuery(self.db)
-        
+        params = {"limit": limit, "offset": offset}
+
         if self.pending_deletions:
             placeholders = ",".join(f":id{idx}" for idx in range(len(self.pending_deletions)))
-            sql = f"SELECT * FROM articles WHERE id NOT IN ({placeholders}) ORDER BY author_name ASC LIMIT :limit OFFSET :offset"
-            query.prepare(sql)
             for idx, entity_id in enumerate(self.pending_deletions):
-                query.bindValue(f":id{idx}", entity_id)
+                params[f"id{idx}"] = entity_id
+            sql = text(
+                f"SELECT * FROM articles WHERE id NOT IN ({placeholders}) "
+                f"ORDER BY lead_score DESC, created_at DESC LIMIT :limit OFFSET :offset"
+            )
         else:
-            query.prepare("SELECT * FROM articles ORDER BY author_name ASC LIMIT :limit OFFSET :offset")
-            
-        query.bindValue(":limit", limit)
-        query.bindValue(":offset", offset)
+            sql = text(
+                "SELECT * FROM articles ORDER BY lead_score DESC, created_at DESC LIMIT :limit OFFSET :offset"
+            )
 
-        if query.exec():
-            while query.next():
-                articles.append(self._map_to_entity(query))
-        else:
-            self.logger.error(f"Failed to retrieve paginated articles: {query.lastError().text()}")
-            
+        try:
+            with self.engine.connect() as conn:
+                for row in conn.execute(sql, params):
+                    articles.append(self._map_to_entity(row))
+        except Exception as e:
+            self.logger.error(f"Failed to retrieve paginated articles: {e}")
+
         return articles
-    
+
     def update_status(self, article_id: str, status: int) -> bool:
         """
         Updates the status of an article.
         """
-        query = QSqlQuery(self.db)
-        query.prepare("UPDATE articles SET status = :status WHERE id = :id")
-        query.bindValue(":status", status)
-        query.bindValue(":id", article_id)
-
-        if not query.exec():
-            self.logger.error(f"Failed to update article status: {query.lastError().text()}")
+        sql = text("UPDATE articles SET status = :status WHERE id = :id")
+        try:
+            with self.engine.begin() as conn:
+                conn.execute(sql, {"status": status, "id": article_id})
+            return True
+        except Exception as e:
+            self.logger.error(f"Failed to update article status: {e}")
             return False
-        return True
 
     def update_connected_and_status(self, article_id: str, connected: int, status: int) -> bool:
         """
         Updates both the status and the connected fields of an article.
         """
-        query = QSqlQuery(self.db)
-        query.prepare("UPDATE articles SET status = :status, connected = :connected WHERE id = :id")
-        query.bindValue(":status", status)
-        query.bindValue(":connected", connected)
-        query.bindValue(":id", article_id)
-
-        if not query.exec():
-            self.logger.error(f"Failed to update article connected and status: {query.lastError().text()}")
+        sql = text("UPDATE articles SET status = :status, connected = :connected WHERE id = :id")
+        try:
+            with self.engine.begin() as conn:
+                conn.execute(sql, {"status": status, "connected": connected, "id": article_id})
+            return True
+        except Exception as e:
+            self.logger.error(f"Failed to update article connected and status: {e}")
             return False
-        return True
-    
+
     def count(self) -> int:
-        query = QSqlQuery(self.db)
-        if self.pending_deletions:
-            placeholders = ",".join(f":id{idx}" for idx in range(len(self.pending_deletions)))
-            sql = f"SELECT COUNT(id) FROM articles WHERE id NOT IN ({placeholders})"
-            query.prepare(sql)
-            for idx, entity_id in enumerate(self.pending_deletions):
-                query.bindValue(f":id{idx}", entity_id)
-            if query.exec() and query.next():
-                return query.value(0)
-        else:
-            if query.exec("SELECT COUNT(id) FROM articles") and query.next():
-                return query.value(0)
-        return 0
+        try:
+            with self.engine.connect() as conn:
+                if self.pending_deletions:
+                    placeholders = ",".join(f":id{idx}" for idx in range(len(self.pending_deletions)))
+                    params = {f"id{idx}": entity_id for idx, entity_id in enumerate(self.pending_deletions)}
+                    sql = text(f"SELECT COUNT(id) FROM articles WHERE id NOT IN ({placeholders})")
+                    val = conn.execute(sql, params).scalar()
+                else:
+                    val = conn.execute(text("SELECT COUNT(id) FROM articles")).scalar()
+                return int(val or 0)
+        except Exception as e:
+            self.logger.error(f"Failed to count articles: {e}")
+            return 0
+
+    def count_distinct_posts_by_author_or_phones(self, author_id: str, phones: List[str]) -> Tuple[int, int]:
+        """
+        Counts existing articles for the given author_id and phone numbers to detect repeat posters/brokers.
+        Returns (author_post_count, max_phone_post_count).
+        """
+        author_count = 0
+        phone_count = 0
+        try:
+            with self.engine.connect() as conn:
+                if author_id and author_id != "unknown_uid":
+                    val = conn.execute(
+                        text("SELECT COUNT(id) FROM articles WHERE author_id = :author_id"),
+                        {"author_id": author_id},
+                    ).scalar()
+                    author_count = int(val or 0)
+
+                for phone in phones:
+                    if not phone:
+                        continue
+                    val = conn.execute(
+                        text("SELECT COUNT(id) FROM articles WHERE phone_number LIKE :pattern"),
+                        {"pattern": f"%{phone}%"},
+                    ).scalar()
+                    phone_count = max(phone_count, int(val or 0))
+        except Exception as e:
+            self.logger.error(f"Failed to count posts by author/phone: {e}")
+        return author_count, phone_count

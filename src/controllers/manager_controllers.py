@@ -18,5 +18,5 @@ class ControllerManager:
         self.service_manager = service_manager
         self.redis_driver = redis_driver
         self.articles = ArticleController(self.service_manager, self.redis_driver)
-        self.blacklists = BlacklistController(self.service_manager)
+        self.blacklists = BlacklistController(self.service_manager, self.redis_driver)
         self.robot_manager = RobotManager(self.redis_driver, self.service_manager)

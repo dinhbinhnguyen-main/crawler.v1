@@ -66,6 +66,15 @@ class EntityTableModel(QAbstractTableModel):
                     status_val = 0
                 if status_val == 1:
                     return QBrush(QColor(200, 255, 200))
+            elif field_name == "lead_score":
+                try:
+                    score_val = int(value)
+                except (ValueError, TypeError):
+                    score_val = 50
+                if score_val >= 70:
+                    return QBrush(QColor(215, 245, 215))
+                if score_val < 40:
+                    return QBrush(QColor(255, 225, 210))
 
         return None
     

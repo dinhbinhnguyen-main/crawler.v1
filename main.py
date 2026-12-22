@@ -12,6 +12,7 @@ from src.services.manager_services import ServiceManager
 from src.controllers.manager_controllers import ControllerManager
 from src.views.main_window import MainWindow
 from src.drivers.redis_driver import RedisDriver
+from src.constants import REDIS_HOST, REDIS_PORT
 
 def main():
     """
@@ -39,7 +40,7 @@ def main():
             QMessageBox.warning(
                 window,
                 "Redis Connection Warning",
-                "Cannot connect to the Redis server (expected on localhost:6380).\n\n"
+                f"Cannot connect to the Redis server (expected on {REDIS_HOST}:{REDIS_PORT}).\n\n"
                 "Please ensure the Redis service is running, otherwise the crawler will fail to run and match the blacklist."
             )
 

@@ -156,6 +156,8 @@ class ArticlesTab(BaseDataTab):
         self.add_filter("author_name", "Filter Author Name...")
         self.add_filter("author_id", "Filter UID...")
         self.add_filter("phone_number", "Filter Phone...")
+        self.add_filter("filter_tags", "Filter Tags (NO_PHONE, SUSPECT)...")
+        self.add_filter("article_content", "Filter Content...")
         self.add_filter("status", "Filter Status (Unchecked)...")
 
         if self.filter_inputs:
@@ -349,6 +351,15 @@ class ArticlesTab(BaseDataTab):
         if "article_content" in self.base_model._headers:
             content_idx = self.base_model._headers.index("article_content")
             self.table_view.setColumnWidth(content_idx, 400)
+        if "lead_score" in self.base_model._headers:
+            score_idx = self.base_model._headers.index("lead_score")
+            self.table_view.setColumnWidth(score_idx, 80)
+        if "filter_tags" in self.base_model._headers:
+            tags_idx = self.base_model._headers.index("filter_tags")
+            self.table_view.setColumnWidth(tags_idx, 180)
+        if "content_hash" in self.base_model._headers:
+            hash_idx = self.base_model._headers.index("content_hash")
+            self.table_view.setColumnHidden(hash_idx, True)
 
     def go_to_prev_page(self):
         if self.current_page > 1:
@@ -555,7 +566,10 @@ class ArticlesTab(BaseDataTab):
             if author_id and author_id.lower() != "none":
                 authors_to_block.add(author_id)
             if phone_number and phone_number.lower() != "none":
-                phones_to_block.add(phone_number)
+                for p in phone_number.split(","):
+                    p_clean = p.strip()
+                    if p_clean:
+                        phones_to_block.add(p_clean)
 
         added_authors = []
         added_phones = []
